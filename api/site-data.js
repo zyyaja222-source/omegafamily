@@ -9,7 +9,7 @@ module.exports = async (req,res) => {
       ]);
       const base=(process.env.SUPABASE_URL||'')+'/storage/v1/object/public/omega-profiles/';
       if(!settings[0]) return json(res,500,{message:'Baris site_settings id=1 tidak ada.'});
-      return json(res,200,{settings:settings[0],profiles:profiles.filter(p=>p.is_visible).map(p=>({...p,photo:p.photo_path?base+p.photo_path:''}))});
+      return json(res,200,{version:'fix-3',settings:settings[0],profiles:profiles.filter(p=>p.is_visible).map(p=>({...p,photo:p.photo_path?base+p.photo_path:''}))});
     }
     if(req.method==='PATCH'){
       const actor=await current(req);
