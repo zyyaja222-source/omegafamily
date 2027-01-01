@@ -2,14 +2,6 @@ const { db, current, json, body } = require('./_supabase');
 module.exports=async(req,res)=>{
   res.setHeader('Cache-Control','no-store');
   try{
-    if(req.method==='POST'){
-      const b=body(req), username=String(b.username||'').replace(/^@/,'').trim().toLowerCase();
-      if(!username) return json(res,400,{message:'Username wajib diisi.'});
-      const generation=Number(b.generation);
-      const row={tiktok_username:username,nickname:String(b.nickname||''),bio:String(b.bio||''),generation:[1,2].includes(generation)?generation:null,passed_at:new Date().toISOString()};
-      const rows=await db('member_records?on_conflict=tiktok_username',{method:'POST',headers:{Prefer:'resolution=merge-duplicates,return=representation'},body:JSON.stringify([row])});
-      return json(res,200,{ok:true,member:rows&&rows[0]});
-    }
     const actor=await current(req);
     if(!actor) return json(res,401,{message:'Login diperlukan.'});
     if(req.method==='GET'){
