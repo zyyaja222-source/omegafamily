@@ -8,7 +8,8 @@ module.exports = async (req,res) => {
         db('management_profiles?select=id,role,display_name,tiktok_username,photo_path,is_visible,sort_order&order=sort_order.asc')
       ]);
       const base=(process.env.SUPABASE_URL||'')+'/storage/v1/object/public/omega-profiles/';
-      return json(res,200,{settings:settings[0]||{gen1_open:false,gen2_open:true},profiles:profiles.filter(p=>p.is_visible).map(p=>({...p,photo:p.photo_path?base+p.photo_path:''}))});
+      if(!settings[0]) return json(res,500,{message:'Baris site_settings id=1 tidak ada.'});
+      return json(res,200,{settings:settings[0],profiles:profiles.filter(p=>p.is_visible).map(p=>({...p,photo:p.photo_path?base+p.photo_path:''}))});
     }
     if(req.method==='PATCH'){
       const actor=await current(req);
@@ -18,6 +19,7 @@ module.exports = async (req,res) => {
       if(typeof b.gen2_open==='boolean') patch.gen2_open=b.gen2_open;
       if(!Object.keys(patch).length) return json(res,400,{message:'Tidak ada pengaturan valid.'});
       patch.updated_by=actor.id;
+      patch.updated_at=new Date().toISOString();
       // Require PostgREST to return the row actually changed. An empty result
       // must never be reported as a successful save.
       const rows=await db('site_settings?id=eq.1&select=id,gen1_open,gen2_open,updated_at,updated_by',{method:'PATCH',headers:{Prefer:'return=representation'},body:JSON.stringify(patch)});
