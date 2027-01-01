@@ -7,16 +7,20 @@ async function load(){try{site=await api('/api/site-data');const get=r=>site.pro
 window.omegaAccess=async()=>{const s=(await api('/api/site-data')).settings;return{gen1:s.gen1_open,gen2:s.gen2_open}};
 load();setInterval(()=>{if(!document.hidden)load()},15000);
 async function panel(){try{
-const me=await api('/api/panel',{action:'me'}),{members}=await api('/api/members');site=await api('/api/site-data');
-const owner=me.role==='owner',mgr=me.role!=='admin',s=site.settings;
+const me=await api('/api/panel',{action:'me'});
+if(!Array.isArray(me.profiles)||!Array.isArray(me.staff))throw Error('Server masih versi lama: api/panel.js belum terganti.');
+const warn=[],safe=async(label,url,key)=>{try{const d=await api(url);if(!d[key])throw Error('respons tidak lengkap');return d}catch(e){warn.push(`${label} gagal dimuat: ${e.message}`);return null}};
+const m=await safe('Data member','/api/members','members'),sd=await safe('Pengaturan','/api/site-data','settings');
+const members=Array.isArray(m?.members)?m.members:[];if(sd)site=sd;
+const owner=me.role==='owner',mgr=me.role!=='admin',s=sd?.settings;
 const editable=me.profiles.filter(p=>owner||p.id===me.profileId);
-body.innerHTML=`<h2>${esc(me.login)} (${esc(me.role)})</h2>
+body.innerHTML=`<h2>${esc(me.login)} (${esc(me.role)})</h2>${warn.map(w=>`<p role="alert">${esc(w)}</p>`).join('')}
 ${editable.map(p=>`<form class="setting-card" data-p="${p.id}"><h4>${esc(p.role)}</h4><input class="field" name="name" value="${esc(p.display_name)}" aria-label="Nama"><input class="field" name="tiktok" value="${esc(p.tiktok_username)}" placeholder="Username TikTok"><input type="file" name="photo" accept="image/*">${mgr?`<label><input type="checkbox" name="visible" ${p.is_visible?'checked':''}> Tampilkan</label>`:''}<button class="btn">Simpan profil</button></form>`).join('')}
-${mgr?`<div class="setting-card">${[1,2].map(g=>`<button class="btn" data-gen="${g}">GEN ${g}: ${s[`gen${g}_open`]?'terbuka (ketuk untuk kunci)':'terkunci (ketuk untuk buka)'}</button>`).join(' ')}</div>
-<form class="setting-card" id="add"><h4>Tambah akun</h4><input class="field" name="name" placeholder="Nama" required><input class="field" name="id" placeholder="ID login" required><input class="field" name="pin" type="password" placeholder="PIN (min. 6)" required>${owner?'<select class="field" name="role"><option value="admin">Admin</option><option value="founder">Founder</option><option value="co_owner">Co-Owner</option></select>':''}<button class="btn primary">Tambah akun</button></form>
+${mgr&&s?`<div class="setting-card">${[1,2].map(g=>`<button class="btn" data-gen="${g}">GEN ${g}: ${s[`gen${g}_open`]?'terbuka (ketuk untuk kunci)':'terkunci (ketuk untuk buka)'}</button>`).join(' ')}</div>`:''}
+${mgr?`<form class="setting-card" id="add"><h4>Tambah akun</h4><input class="field" name="name" placeholder="Nama" required><input class="field" name="id" placeholder="ID login" required><input class="field" name="pin" type="password" placeholder="PIN (min. 6)" required>${owner?'<select class="field" name="role"><option value="admin">Admin</option><option value="founder">Founder</option><option value="co_owner">Co-Owner</option></select>':''}<button class="btn primary">Tambah akun</button></form>
 <div class="setting-card">${me.staff.filter(a=>a.role!=='owner'&&(owner||a.role==='admin')).map(a=>`<div class="toggle-row"><span>${esc(a.login_id)} (${esc(a.role)})</span><button class="text-danger" data-rm="${a.id}">Hapus</button></div>`).join('')||'Belum ada akun.'}</div>`:''}
 <div class="setting-card"><h4>Data member (${members.length})</h4><input class="field" id="find" placeholder="Cari username, nickname, atau gen 2">${members.map(m=>`<div class="toggle-row" data-m><span><b>${esc(m.nickname)}</b><br>@${esc(m.tiktok_username)} · gen ${esc(m.generation??'-')}<br><small>${esc(m.bio)}<br>${new Date(m.passed_at).toLocaleString('id-ID')}</small></span>${owner?`<button class="text-danger" data-del="${m.id}">Hapus</button>`:''}</div>`).join('')||'Belum ada member.'}</div>
-${owner?'<form class="setting-card" id="pin"><h4>Ganti PIN</h4><input class="field" type="password" name="currentPin" placeholder="PIN lama" required><input class="field" type="password" name="newPin" placeholder="PIN baru" required><button class="btn">Ganti PIN</button></form>':''}<button class="text-danger" id="out">Keluar</button><p class="small">Versi panel: gen-fix-2</p>`;
+${owner?'<form class="setting-card" id="pin"><h4>Ganti PIN</h4><input class="field" type="password" name="currentPin" placeholder="PIN lama" required><input class="field" type="password" name="newPin" placeholder="PIN baru" required><button class="btn">Ganti PIN</button></form>':''}<button class="text-danger" id="out">Keluar</button><p class="small">Versi panel: fix-3</p>`;
 const run=async(fn)=>{try{await fn();await panel()}catch(e){alert(e.message)}},act=d=>run(()=>api('/api/panel',d));
 body.querySelectorAll('form').forEach(f=>f.onsubmit=async e=>{e.preventDefault();const d=Object.fromEntries(new FormData(f));f.querySelector('button').disabled=true;
 if(f.dataset.p){const file=d.photo;delete d.photo;if(mgr)d.visible=f.visible.checked;try{if(file.size)d.photo=await shrink(file)}catch{return alert('Foto tidak dapat dibaca.')}act({...d,action:'profile',profileId:f.dataset.p})}else act({...d,action:f.id})});
