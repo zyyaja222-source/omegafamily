@@ -1,55 +1,82 @@
-const { db, sha, pinHash, verifyPin, current, setCookie, clearCookie, json, body } = require('./_supabase');
-const OWNER_ROLE = 'owner';
-async function bootstrapOwner() {
-  const id = String(process.env.OMEGA_OWNER_ID || '').trim();
-  const pin = String(process.env.OMEGA_OWNER_PIN || '');
-  if (!id || !pin) throw new Error('OMEGA_OWNER_ID dan OMEGA_OWNER_PIN harus diatur di Vercel.');
-  const found = await db(`staff_accounts?login_id=ilike.${encodeURIComponent(id)}&select=id,role,is_active&limit=1`);
-  if (found.length) {
-    if (found[0].role !== OWNER_ROLE) throw new Error('ID Owner sudah digunakan akun non-Owner.');
-    return found[0];
+const crypto=require('crypto');
+const {db,sha,pinHash,verifyPin,current,setCookie,clearCookie,json,body}=require('./_supabase');
+const tries=new Map(), now=()=>new Date().toISOString(), q=encodeURIComponent;
+const post=(t,row)=>db(t,{method:'POST',headers:{Prefer:'return=representation'},body:JSON.stringify(row)});
+const patch=(t,row)=>db(t,{method:'PATCH',body:JSON.stringify(row)});
+const revoke=id=>patch(`staff_sessions?account_id=eq.${id}&revoked_at=is.null`,{revoked_at:now()});
+const byLogin=async id=>(await db(`staff_accounts?login_id=eq.${q(id)}&select=*`))[0];
+const uuid=s=>/^[\w-]{1,64}$/.test(s);
+module.exports=async(req,res)=>{try{
+  if(req.method==='GET')return json(res,200,{version:'fix-3'});
+  if(req.method!=='POST')return json(res,405,{message:'Method not allowed'});
+  if(req.headers.origin&&new URL(req.headers.origin).host!==req.headers.host)return json(res,403,{message:'Origin ditolak.'});
+  const b=body(req);
+  if(b.action==='login'){
+    const id=String(b.id||'').trim(),k=(req.headers['x-forwarded-for']||'')+id,t=tries.get(k);
+    if(t&&t.n>=5&&Date.now()-t.at<9e5)return json(res,429,{message:'Terlalu banyak percobaan. Coba lagi 15 menit lagi.'});
+    let a=await byLogin(id);
+    const {OMEGA_OWNER_ID:oid,OMEGA_OWNER_PIN:opin}=process.env;
+    if(!a&&oid&&id===oid&&String(b.pin)===opin&&!(await db('staff_accounts?role=eq.owner&select=id')).length){
+      const p=(await db('management_profiles?role=eq.owner&select=id'))[0]||(await post('management_profiles',{role:'owner',display_name:'Rianz',is_visible:true,sort_order:2}))[0];
+      a=(await post('staff_accounts',{login_id:id,pin_hash:pinHash(opin),role:'owner',profile_id:p.id,is_active:true}))[0];
+    }
+    if(!a||!a.is_active||!verifyPin(b.pin,a.pin_hash)){tries.set(k,{n:t&&Date.now()-t.at<9e5?t.n+1:1,at:Date.now()});return json(res,401,{message:'ID atau PIN salah.'})}
+    tries.delete(k);const token=crypto.randomBytes(32).toString('base64url');
+    await post('staff_sessions',{account_id:a.id,token_hash:sha(token),expires_at:new Date(Date.now()+288e5).toISOString()});
+    setCookie(res,token);return json(res,200,{ok:true});
   }
-  const profiles = await db('management_profiles?role=eq.owner&select=id&limit=1');
-  const profile = profiles[0] || (await db('management_profiles', { method:'POST', headers:{ Prefer:'return=representation' }, body:JSON.stringify([{ role:'owner', display_name:id, is_visible:true, sort_order:1 }]) }))[0];
-  return (await db('staff_accounts', { method:'POST', headers:{ Prefer:'return=representation' }, body:JSON.stringify([{ login_id:id, pin_hash:pinHash(pin), role:'owner', profile_id:profile.id, is_active:true }]) }))[0];
-}
-module.exports = async (req,res) => {
-  res.setHeader('Cache-Control','no-store');
-  try {
-    const b=body(req);
-    if (req.method !== 'POST') return json(res,405,{message:'Method not allowed'});
-    if (b.action === 'login') {
-      await bootstrapOwner();
-      const id=String(b.id||'').trim();
-      const rows=await db(`staff_accounts?login_id=ilike.${encodeURIComponent(id)}&select=id,login_id,pin_hash,role,profile_id,is_active&limit=1`);
-      const account=rows[0];
-      if (!account || !account.is_active || !verifyPin(b.pin,account.pin_hash)) return json(res,401,{message:'ID atau PIN salah.'});
-      const token=require('crypto').randomBytes(32).toString('base64url');
-      const expires=new Date(Date.now()+8*60*60*1000).toISOString();
-      await db('staff_sessions',{method:'POST',body:JSON.stringify([{account_id:account.id,token_hash:sha(token),expires_at:expires}])});
-      setCookie(res,token);
-      return json(res,200,{ok:true,name:account.login_id,role:account.role});
+  const me=await current(req);
+  if(b.action==='logout'){if(me)await patch(`staff_sessions?id=eq.${me.sessionId}`,{revoked_at:now()});clearCookie(res);return json(res,200,{ok:true})}
+  if(!me)return json(res,401,{message:'Login diperlukan.'});
+  const owner=me.role==='owner',manager=owner||['founder','co_owner'].includes(me.role);
+  const deny=()=>json(res,403,{message:'Tidak memiliki izin.'});
+  if(b.action==='me'){
+    const staff=manager?await db('staff_accounts?is_active=eq.true&select=id,login_id,role,profile_id'):[];
+    const profiles=await db('management_profiles?select=id,role,display_name,tiktok_username,is_visible');
+    return json(res,200,{role:me.role,login:me.login_id,profileId:me.profile_id,staff,profiles});
+  }
+  if(b.action==='pin'){
+    if(!owner)return deny();
+    const a=await byLogin(me.login_id);
+    if(!verifyPin(b.currentPin,a.pin_hash))return json(res,400,{message:'PIN saat ini salah.'});
+    if(String(b.newPin||'').length<6)return json(res,400,{message:'PIN minimal 6 karakter.'});
+    await patch(`staff_accounts?id=eq.${me.id}`,{pin_hash:pinHash(b.newPin)});await revoke(me.id);clearCookie(res);return json(res,200,{ok:true});
+  }
+  if(b.action==='add'){
+    const role=owner&&['founder','co_owner'].includes(b.role)?b.role:'admin',id=String(b.id||'').trim(),name=String(b.name||'').trim().slice(0,60);
+    if(!manager)return deny();
+    if(!/^[\w.-]{3,30}$/.test(id)||String(b.pin||'').length<6||!name)return json(res,400,{message:'Isi nama, ID (3-30 karakter), dan PIN minimal 6 karakter.'});
+    if(await byLogin(id))return json(res,409,{message:'ID sudah dipakai.'});
+    if(role!=='admin'&&(await db(`staff_accounts?role=eq.${role}&is_active=eq.true&select=id`)).length)return json(res,409,{message:'Role ini sudah terisi.'});
+    const old=role!=='admin'&&(await db(`management_profiles?role=eq.${role}&select=id`))[0];
+    const p=old||(await post('management_profiles',{role,display_name:name,is_visible:true,sort_order:{founder:1,co_owner:3,admin:10}[role]}))[0];
+    if(old)await patch(`management_profiles?id=eq.${p.id}`,{display_name:name,is_visible:true});
+    await post('staff_accounts',{login_id:id,pin_hash:pinHash(b.pin),role,profile_id:p.id,is_active:true});
+    return json(res,200,{ok:true});
+  }
+  if(b.action==='remove'){
+    if(!manager||!uuid(b.accountId))return deny();
+    const a=(await db(`staff_accounts?id=eq.${b.accountId}&select=*`))[0];
+    if(!a||a.role==='owner'||(!owner&&a.role!=='admin'))return deny();
+    await patch(`staff_accounts?id=eq.${a.id}`,{is_active:false});await revoke(a.id);
+    if(a.profile_id)await patch(`management_profiles?id=eq.${a.profile_id}`,{is_visible:false});
+    return json(res,200,{ok:true});
+  }
+  if(b.action==='profile'){
+    const pid=String(b.profileId||''),own=pid===String(me.profile_id);
+    if(!uuid(pid)||!(owner||own))return deny();
+    const u={};
+    if(b.name)u.display_name=String(b.name).trim().slice(0,60);
+    if(typeof b.tiktok==='string')u.tiktok_username=b.tiktok.replace(/^@+/,'').replace(/[^\w.]/g,'').slice(0,50);
+    if(typeof b.visible==='boolean'&&manager)u.is_visible=b.visible;
+    if(b.photo){
+      const img=Buffer.from(String(b.photo),'base64');
+      if(img.length>1e6||img[0]!==255||img[1]!==216)return json(res,400,{message:'Foto harus JPEG di bawah 1 MB.'});
+      const path=`${pid}-${Date.now()}.jpg`,key=process.env.SUPABASE_SECRET_KEY;
+      const r=await fetch(`${process.env.SUPABASE_URL}/storage/v1/object/omega-profiles/${path}`,{method:'POST',headers:{apikey:key,Authorization:`Bearer ${key}`,'Content-Type':'image/jpeg'},body:img});
+      if(!r.ok)throw Error('upload '+r.status);u.photo_path=path;
     }
-    if (b.action === 'logout') {
-      const token=(req.headers.cookie||'').match(/(?:^|;\s*)omega_session=([^;]+)/);
-      if(token) await db(`staff_sessions?token_hash=eq.${encodeURIComponent(sha(decodeURIComponent(token[1])))}&revoked_at=is.null`,{method:'PATCH',body:JSON.stringify({revoked_at:new Date().toISOString()})});
-      clearCookie(res); return json(res,200,{ok:true});
-    }
-    if (b.action === 'me') {
-      const account=await current(req);
-      if(!account) return json(res,401,{ok:false});
-      return json(res,200,{ok:true,id:account.login_id,role:account.role});
-    }
-    if (b.action === 'change-pin') {
-      const account=await current(req);
-      if(!account || account.role!=='owner') return json(res,403,{message:'Hanya Owner yang dapat mengganti PIN.'});
-      if(String(b.newPin||'').length<6) return json(res,400,{message:'PIN baru minimal 6 karakter.'});
-      const rows=await db(`staff_accounts?id=eq.${account.id}&select=pin_hash`);
-      if(!rows[0] || !verifyPin(b.currentPin,rows[0].pin_hash)) return json(res,401,{message:'PIN saat ini salah.'});
-      await db(`staff_accounts?id=eq.${account.id}`,{method:'PATCH',body:JSON.stringify({pin_hash:pinHash(b.newPin)})});
-      await db(`staff_sessions?account_id=eq.${account.id}&revoked_at=is.null`,{method:'PATCH',body:JSON.stringify({revoked_at:new Date().toISOString()})});
-      clearCookie(res); return json(res,200,{ok:true,message:'PIN berhasil diganti. Silakan login kembali.'});
-    }
-    return json(res,400,{message:'Aksi tidak dikenal.'});
-  } catch(e) { console.error('omega panel:',e); return json(res,500,{message:'Server gagal memproses permintaan. Periksa konfigurasi Supabase.'}); }
-};
+    await patch(`management_profiles?id=eq.${pid}`,u);return json(res,200,{ok:true});
+  }
+  return json(res,400,{message:'Aksi tidak dikenal.'});
+}catch(e){console.error(e);return json(res,500,{message:'Server gagal memproses permintaan.'})}};
