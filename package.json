@@ -1,0 +1,6 @@
+{
+  "private": true,
+  "dependencies": {
+    "archiver": "^7.0.1"
+  }
+}
