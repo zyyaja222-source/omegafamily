@@ -1,0 +1,5 @@
+{
+  "functions": {
+    "api/download-project.js": { "maxDuration": 60, "memory": 1024, "includeFiles": "{index.html,api/**,css/**,js/**,assets/**,README.md,package.json,vercel.json}" }
+  }
+}
